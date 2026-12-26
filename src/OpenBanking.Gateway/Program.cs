@@ -9,8 +9,13 @@ builder.Services.AddOpenApi();
 
 var rsaKeyManager = new RsaKeyManager(builder.Configuration);
 builder.Services.AddSingleton(rsaKeyManager);
+builder.Services.AddSingleton<RefreshTokenStore>();
+
 builder.Services.AddScoped<TokenService>();
 
+builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection("Jwt"));
+var jwtOptions = builder.Configuration.GetSection("Jwt").Get<JwtOptions>() ?? new JwtOptions();
+// Configure authentication
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
@@ -18,9 +23,9 @@ builder.Services
         options.TokenValidationParameters = new TokenValidationParameters
         {
             ValidateIssuer = true,
-            ValidIssuer = builder.Configuration["Jwt:Issuer"] ?? "https://gateway.openbanking.local",
+            ValidIssuer = jwtOptions?.Issuer,
             ValidateAudience = true,
-            ValidAudience = builder.Configuration["Jwt:Audience"] ?? "openbanking-internal-services",
+            ValidAudience = jwtOptions?.Audience,
             ValidateIssuerSigningKey = true,
             IssuerSigningKey = rsaKeyManager.ValidationKey,
             ValidateLifetime = true,
@@ -34,14 +39,20 @@ var app = builder.Build();
 
 if (app.Environment.IsDevelopment())
 {
+    app.UseDeveloperExceptionPage();
     app.MapOpenApi();
+}
+else
+{
+    app.UseExceptionHandler("/error");
 }
 
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
 
-app.Run();
+await app.RunAsync();
+
 
 // for test
 public partial class Program;
