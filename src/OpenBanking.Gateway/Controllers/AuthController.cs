@@ -1,10 +1,12 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using OpenBanking.Gateway.Security;
 
 namespace OpenBanking.Gateway.Controllers;
 
 [ApiController]
 [Route("api/auth")]
+[EnableRateLimiting("BankingApiPolicy")]
 public sealed class AuthController(
     TokenService tokenService,
     RsaKeyManager keyManager,
