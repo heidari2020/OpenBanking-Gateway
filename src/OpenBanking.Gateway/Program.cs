@@ -3,8 +3,23 @@ using Microsoft.IdentityModel.Tokens;
 using OpenBanking.Gateway.Security;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.RateLimiting;
+using OpenBanking.Gateway.Middleware;
+using Serilog;
+using Serilog.Formatting.Compact;
+
 
 var builder = WebApplication.CreateBuilder(args);
+
+builder.Host.UseSerilog((context, configuration) =>
+{
+    configuration
+        .MinimumLevel.Information()
+        .MinimumLevel.Override("Microsoft.AspNetCore", Serilog.Events.LogEventLevel.Warning)
+        .Enrich.FromLogContext()
+        .Enrich.WithProperty("Service", "OpenBanking.Gateway")
+        .WriteTo.Console(new RenderedCompactJsonFormatter());
+});
+
 
 builder.Services.AddControllers();
 builder.Services.AddOpenApi();
@@ -69,6 +84,8 @@ else
 {
     app.UseExceptionHandler("/error");
 }
+app.UseMiddleware<CorrelationIdMiddleware>();
+app.UseSerilogRequestLogging();
 
 app.UseAuthentication();
 app.UseRateLimiter();
