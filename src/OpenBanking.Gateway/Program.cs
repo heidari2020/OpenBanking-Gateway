@@ -27,7 +27,8 @@ builder.Services.AddOpenApi();
 var rsaKeyManager = new RsaKeyManager(builder.Configuration);
 builder.Services.AddSingleton(rsaKeyManager);
 builder.Services.AddSingleton<RefreshTokenStore>();
-
+builder.Services.Configure<ClientOptions>(builder.Configuration.GetSection("Auth"));
+builder.Services.AddSingleton<IClientCredentialValidator, ConfigurationClientCredentialValidator>();
 builder.Services.AddScoped<TokenService>();
 
 builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection("Jwt"));

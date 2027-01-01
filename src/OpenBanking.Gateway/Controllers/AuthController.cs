@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using OpenBanking.Gateway.Contracts;
 using OpenBanking.Gateway.Security;
 
 namespace OpenBanking.Gateway.Controllers;
@@ -10,68 +11,47 @@ namespace OpenBanking.Gateway.Controllers;
 public sealed class AuthController(
     TokenService tokenService,
     RsaKeyManager keyManager,
-    RefreshTokenStore refreshTokenStore) : ControllerBase
+    RefreshTokenStore refreshTokenStore,
+    IClientCredentialValidator clientValidator) : ControllerBase
 {
-    private static readonly Dictionary<string, (string Secret, string Scope)> AllowedClients = new()
-    {
-        ["fintech-partner-01"] = ("partner-dev-secret-change-in-prod", "payments.read payments.write")
-    };
-
-    public sealed record TokenRequest(string ClientId, string ClientSecret);
-    public sealed record RefreshRequest(string RefreshToken);
-
     [HttpPost("token")]
-    public IActionResult IssueToken([FromBody] TokenRequest request)
+    public ActionResult<TokenResponse> IssueToken([FromBody] TokenRequest request)
     {
-        if (!AllowedClients.TryGetValue(request.ClientId, out var client) ||
-            client.Secret != request.ClientSecret)
-        {
+        if (!clientValidator.TryValidate(request.ClientId, request.ClientSecret, out var client) || client is null)
             return Unauthorized(new { error = "invalid_client" });
-        }
 
-        var (accessToken, expiresAt) = tokenService.GenerateAccessToken(request.ClientId, client.Scope);
-        var refreshToken = refreshTokenStore.Create(request.ClientId, client.Scope);
-
-        return Ok(new
-        {
-            access_token = accessToken,
-            refresh_token = refreshToken.Token,
-            token_type = "Bearer",
-            expires_in = 900,
-            expires_at_utc = expiresAt,
-            scope = client.Scope
-        });
+        var refreshToken = refreshTokenStore.Create(client.ClientId, client.Scope);
+        return Ok(BuildTokenResponse(client.ClientId, client.Scope, refreshToken.Token));
     }
 
     [HttpPost("refresh")]
-    public IActionResult Refresh([FromBody] RefreshRequest request)
+    public ActionResult<TokenResponse> Refresh([FromBody] RefreshRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.RefreshToken))
-        {
             return BadRequest(new { error = "refresh_token_required" });
-        }
 
         var (success, newRefreshToken, error) = refreshTokenStore.Rotate(request.RefreshToken);
         if (!success || newRefreshToken is null)
-        {
             return Unauthorized(new { error });
-        }
 
-        var (accessToken, expiresAt) = tokenService.GenerateAccessToken(
-            newRefreshToken.ClientId,
-            newRefreshToken.Scope);
-
-        return Ok(new
-        {
-            access_token = accessToken,
-            refresh_token = newRefreshToken.Token,
-            token_type = "Bearer",
-            expires_in = 900,
-            expires_at_utc = expiresAt,
-            scope = newRefreshToken.Scope
-        });
+        return Ok(BuildTokenResponse(newRefreshToken.ClientId, newRefreshToken.Scope, newRefreshToken.Token));
     }
 
     [HttpGet("public-key")]
-    public IActionResult GetPublicKey() => Content(keyManager.ExportPublicKeyPem(), "text/plain");
+    public IActionResult GetPublicKey() =>
+        Content(keyManager.ExportPublicKeyPem(), "text/plain");
+
+    private TokenResponse BuildTokenResponse(string clientId, string scope, string refreshToken)
+    {
+        var (accessToken, expiresAt) = tokenService.GenerateAccessToken(clientId, scope);
+        var expiresIn = Math.Max(0, (int)(expiresAt - DateTime.UtcNow).TotalSeconds);
+
+        return new TokenResponse(
+            AccessToken: accessToken,
+            RefreshToken: refreshToken,
+            TokenType: "Bearer",
+            ExpiresIn: expiresIn,
+            ExpiresAtUtc: expiresAt,
+            Scope: scope);
+    }
 }

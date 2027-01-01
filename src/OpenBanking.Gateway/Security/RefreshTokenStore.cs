@@ -1,4 +1,5 @@
 ﻿using System.Collections.Concurrent;
+using System.Linq;
 using System.Security.Cryptography;
 
 namespace OpenBanking.Gateway.Security;
@@ -9,11 +10,14 @@ public sealed class RefreshTokenStore
 
     public RefreshToken Create(string clientId, string scope, int validDays = 7)
     {
+        var tokenValue = Base64UrlEncode(RandomNumberGenerator.GetBytes(64));
+
         var token = new RefreshToken
         {
-            Token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(64)),
+            Token = tokenValue,
             ClientId = clientId,
             Scope = scope,
+            ValidDays = validDays,
             ExpiryDate = DateTime.UtcNow.AddDays(validDays),
             IsRevoked = false
         };
@@ -27,31 +31,43 @@ public sealed class RefreshTokenStore
         if (!_tokens.TryGetValue(incomingToken, out var existing))
             return (false, null, "invalid_refresh_token");
 
-        // Reuse Detection
-        if (existing.IsRevoked)
+        lock (existing.SyncRoot)
         {
-            RevokeAllForClient(existing.ClientId);
-            return (false, null, "token_reuse_detected_all_sessions_revoked");
-        }
+            // Reuse Detection
+            if (existing.IsRevoked)
+            {
+                RevokeAllForClient(existing.ClientId);
+                return (false, null, "token_reuse_detected_all_sessions_revoked");
+            }
 
-        if (existing.IsExpired)
-        {
+            if (existing.IsExpired)
+            {
+                existing.IsRevoked = true;
+                return (false, null, "refresh_token_expired");
+            }
+
+            var newToken = Create(existing.ClientId, existing.Scope, existing.ValidDays);
             existing.IsRevoked = true;
-            return (false, null, "refresh_token_expired");
+            existing.ReplacedByToken = newToken.Token;
+
+            return (true, newToken, null);
         }
-
-        var newToken = Create(existing.ClientId, existing.Scope);
-        existing.IsRevoked = true;
-        existing.ReplacedByToken = newToken.Token;
-
-        return (true, newToken, null);
     }
 
     public void RevokeAllForClient(string clientId)
     {
-        foreach (var entry in _tokens.Values.Where(t => t.ClientId == clientId && !t.IsRevoked))
+        foreach (var entry in _tokens.Values.Where(t => t.ClientId == clientId))
         {
-            entry.IsRevoked = true;
+            lock (entry.SyncRoot)
+            {
+                entry.IsRevoked = true;
+            }
         }
     }
+
+    private static string Base64UrlEncode(byte[] bytes) =>
+        Convert.ToBase64String(bytes)
+            .TrimEnd('=')
+            .Replace('+', '-')
+            .Replace('/', '_');
 }
